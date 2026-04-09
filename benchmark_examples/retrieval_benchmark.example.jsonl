@@ -1,0 +1,2 @@
+{"question": "What does the pricing table say about the total?", "expected_source": "invoice.pdf", "expected_chunk_id": "3", "metadata_filters": {"type": "table"}}
+{"question": "Which section discusses pricing?", "expected_source": "invoice.pdf", "expected_contains": "pricing", "metadata_filters": {"type": "text"}}

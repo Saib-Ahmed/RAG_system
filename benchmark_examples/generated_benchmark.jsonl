@@ -1,0 +1,17 @@
+{"question": "What institution conducts the annual test of page-reading systems?", "expected_contains": ["information science research institute", "isri", "university of nevada"], "source": "test.pdf"}
+{"question": "How is character accuracy determined for a page-reading system?", "expected_contains": ["minimum number of edit operations", "insertions", "deletions", "substitutions"], "source": "test.pdf"}
+{"question": "How was accuracy by character class calculated?", "expected_contains": ["divided the ground truth characters into five classes", "percentage of characters in each class"], "source": "test.pdf"}
+{"question": "Who holds the copyright for the document and what year was it established?", "expected_contains": ["copyright 1996", "information science research institute"], "source": "test.pdf"}
+{"question": "Why has a methodology evolved for automated tests of OCR technology?", "expected_contains": ["vendor and user communities", "large-scale", "automated tests"], "source": "test.pdf"}
+{"question": "What was the task in the test of automatic zoning?", "expected_contains": ["locating the text regions", "determining their correct reading order"], "source": "test.pdf"}
+{"question": "What are the resolutions of standard-mode and fine-mode fax images?", "expected_contains": ["204 x 98 dpi", "204 x 196 dpi"], "source": "test.pdf"}
+{"question": "What do graphs 4a to 4g display?", "expected_contains": ["character accuracy for binary images", "various resolutions"], "source": "test.pdf"}
+{"question": "When was ISRI established?", "expected_contains": ["1990", "funding"], "source": "test.pdf"}
+{"question": "What was the deadline for submitting a page-reading system for the fifth annual test?", "expected_contains": ["december 15, 1995"], "source": "test.pdf"}
+{"question": "What are some examples of Spanish stopwords?", "expected_contains": ["de", "la", "el", "y", "en"], "source": "test.pdf"}
+{"question": "What is a popular use of a page-reading system?", "expected_contains": ["create a text database", "collection of hard-copy documents"], "source": "test.pdf"}
+{"question": "Which document samples contain many numeric tables?", "expected_contains": ["corporate annual report sample", "doe sample"], "source": "test.pdf"}
+{"question": "Who was the clear winner in this year's test?", "expected_contains": ["no clear winner"], "source": "test.pdf"}
+{"question": "Who suggested the non-stopword accuracy curves?", "expected_contains": ["phil cheatle"], "source": "test.pdf"}
+{"question": "Which document samples had pages that were not selected at random?", "expected_contains": ["two business letter samples"], "source": "test.pdf"}
+{"question": "What version of the OCR Experimental Environment was used to conduct the test?", "expected_contains": ["version 5.1"], "source": "test.pdf"}
