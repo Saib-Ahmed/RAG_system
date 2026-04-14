@@ -102,7 +102,7 @@ class RAGEngine:
     - Chain: LangChain orchestrates the retrieve-then-generate flow
     """
     
-    def __init__(self, llm_model=None, temperature=None, max_tokens=None, chunk_size=None, chunk_overlap=None, retrieval_top_k=None, retrieval_score_threshold=None):
+    def __init__(self, llm_model=None, temperature=None, max_tokens=None, chunk_size=None, chunk_overlap=None, retrieval_top_k=None, retrieval_score_threshold=None, auto_load_models=False):
         """Initialize the RAGEngine."""
         global _SHARED_QDRANT_CLIENT
         
@@ -139,28 +139,15 @@ class RAGEngine:
         self.telemetry_log_path = TELEMETRY_LOG_PATH
         self.answer_validation_min_overlap = float(ANSWER_VALIDATION_MIN_OVERLAP)
         self.answer_validation_max_tokens = max(20, int(ANSWER_VALIDATION_MAX_TOKENS))
-        self.reranker = None
         self.last_query_metrics: dict = {}
         self._query_ans_cache = {}
         
-        # Initialize the embedding model
-        # BGE-M3 is a high-performance multilingual text embedding model
-        print("Initializing BGE-M3 embeddings...")
-        self.embeddings = OllamaEmbeddings(
-            model=EMBEDDING_MODEL,
-            base_url="http://localhost:11434"
-        )
+        # Internal model handles for lazy-loading properties
+        self._embeddings = None
+        self._llm = None
+        self._reranker = None
         
-        # Initialize the LLM
-        print(f"Initializing {self.llm_model} LLM...")
-        self.llm = OllamaLLM(
-            model=self.llm_model,
-            base_url="http://localhost:11434",
-            temperature=self.temperature,
-            num_predict=self.max_tokens
-        )
-        
-        # Initialize document processor
+        # Initialize document processor (lightweight)
         self.doc_processor = DocumentProcessor(self.chunk_size, self.chunk_overlap)
         
         # Manage the Qdrant Client (Shared)
@@ -169,32 +156,73 @@ class RAGEngine:
                 _SHARED_QDRANT_CLIENT = QdrantClient(path=QDRANT_PATH)
             except Exception as e:
                 print(f"Critical: Failed to open Qdrant database: {e}")
-                # If we fail, try to explain why
-                if "already accessed" in str(e):
-                    print("ERROR: Database is locked by another process. Please restart.")
                 raise e
         
         self.client = _SHARED_QDRANT_CLIENT
         self._load_existing_store()
-        self._init_local_reranker()
+        
+        # If auto_load is requested, trigger the lazy-load getters immediately
+        if auto_load_models:
+            print("⚡ [AutoLoad] Pre-loading all AI models for high performance...")
+            _ = self.embeddings
+            _ = self.llm
+            if self.enable_local_reranker:
+                _ = self.reranker
+                
         if self.enable_telemetry_logging:
             telemetry_dir = os.path.dirname(self.telemetry_log_path)
             if telemetry_dir:
                 os.makedirs(telemetry_dir, exist_ok=True)
 
-    def _init_local_reranker(self) -> None:
-        """Initialize optional local reranker model."""
+    @property
+    def embeddings(self):
+        """Lazy-load the embedding model only when needed."""
+        if self._embeddings is None:
+            print(f"📦 [LazyLoad] Initializing {EMBEDDING_MODEL} embeddings...")
+            self._embeddings = OllamaEmbeddings(
+                model=EMBEDDING_MODEL,
+                base_url="http://localhost:11434"
+            )
+        return self._embeddings
+
+    @property
+    def llm(self):
+        """Lazy-load the LLM only when generating or rewriting."""
+        if self._llm is None:
+            print(f"📦 [LazyLoad] Initializing {self.llm_model} LLM...")
+            self._llm = OllamaLLM(
+                model=self.llm_model,
+                base_url="http://localhost:11434",
+                temperature=self.temperature,
+                num_predict=self.max_tokens
+            )
+        return self._llm
+
+    @property
+    def reranker(self):
+        """Lazy-load the local reranker cross-encoder only on query."""
         if not self.enable_local_reranker:
-            return
-        if CrossEncoder is None:
-            print("Local reranker disabled: sentence-transformers is not installed")
-            return
-        try:
-            self.reranker = CrossEncoder(self.local_reranker_model)
-            print(f"Initialized local reranker: {self.local_reranker_model}")
-        except Exception as e:
-            print(f"Local reranker initialization failed: {e}")
-            self.reranker = None
+            return None
+        if self._reranker is None:
+            if CrossEncoder is None:
+                print("Local reranker skipped: sentence-transformers not installed")
+                return None
+            try:
+                print(f"📦 [LazyLoad] Loading local reranker: {self.local_reranker_model}...")
+                self._reranker = CrossEncoder(self.local_reranker_model)
+            except Exception as e:
+                print(f"Local reranker initialization failed: {e}")
+                self._reranker = None
+        return self._reranker
+
+    def purge_models(self) -> None:
+        """Clear model instances from memory and trigger garbage collection."""
+        print("🗑️ Purging AI models from memory...")
+        self._embeddings = None
+        self._llm = None
+        self._reranker = None
+        import gc
+        gc.collect()
     
     def _load_existing_store(self):
         """Connect to existing collection metadata if available."""
@@ -272,6 +300,8 @@ class RAGEngine:
             "chunk_id": payload.get("chunk_id", "?"),
             "total_chunks": payload.get("total_chunks", 0),
             "type": payload.get("type", "text"),
+            "page_no": payload.get("page_no", 1),
+            "page_label": payload.get("page_label", "1"),
             "section": payload.get("section", ""),
             "section_path": payload.get("section_path", ""),
             "heading_level": payload.get("heading_level", 0),
@@ -365,10 +395,12 @@ class RAGEngine:
             section = doc.metadata.get("section", "")
             data_type = doc.metadata.get("type", "text")
                 
+            page_label = doc.metadata.get("page_label", "1")
+                
             content = self._clean_display_text(doc.page_content or "")
             chunk_id = doc.metadata.get('chunk_id', '?')
             
-            header = f"### [Source: {source}, Chunk {chunk_id}]"
+            header = f"### [Source: {source}, Page {page_label}, Chunk {chunk_id}]"
             if section:
                 header += f" | Section: {section}"
                 
@@ -480,6 +512,8 @@ class RAGEngine:
                     "section": doc.metadata.get("section", ""),
                     "section_path": doc.metadata.get("section_path", ""),
                     "date": doc.metadata.get("date", ""),
+                    "page_no": doc.metadata.get("page_no", 1),
+                    "page_label": doc.metadata.get("page_label", "1"),
                     "retrieval_score": float(doc.metadata.get("retrieval_score", 0.0)),
                 }
                 for doc in docs
@@ -1018,6 +1052,8 @@ Question: {base}"""
                 "chunk_id": int(doc.metadata.get("chunk_id", 0)),
                 "total_chunks": int(doc.metadata.get("total_chunks", 0)),
                 "type": doc.metadata.get("type", "text"),
+                "page_no": int(doc.metadata.get("page_no", 1)),
+                "page_label": str(doc.metadata.get("page_label", "1")),
                 "section": doc.metadata.get("section", ""),
                 "section_path": doc.metadata.get("section_path", ""),
                 "heading_level": int(doc.metadata.get("heading_level", 0)),

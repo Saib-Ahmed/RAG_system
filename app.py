@@ -294,6 +294,8 @@ def initialize_session_state():
         st.session_state.current_date_filter = ""
     if "current_section_filter" not in st.session_state:
         st.session_state.current_section_filter = "All"
+    if "lazy_loading_mode" not in st.session_state:
+        st.session_state.lazy_loading_mode = True
     if "benchmark_output_path" not in st.session_state:
         st.session_state.benchmark_output_path = "benchmark_examples/generated_benchmark.jsonl"
     if "benchmark_max_cases" not in st.session_state:
@@ -314,7 +316,7 @@ def initialize_session_state():
         st.session_state.benchmark_telemetry_path = "./qdrant_db/telemetry.jsonl"
 
 @st.cache_resource
-def get_rag_engine(llm_model, temperature, max_tokens, chunk_size, chunk_overlap, retrieval_top_k, retrieval_score_threshold):
+def get_rag_engine(llm_model, temperature, max_tokens, chunk_size, chunk_overlap, retrieval_top_k, retrieval_score_threshold, lazy_loading_mode):
     """Cached function to initialize and return the RAG engine."""
     return RAGEngine(
         llm_model=llm_model,
@@ -324,6 +326,7 @@ def get_rag_engine(llm_model, temperature, max_tokens, chunk_size, chunk_overlap
         chunk_overlap=chunk_overlap,
         retrieval_top_k=retrieval_top_k,
         retrieval_score_threshold=retrieval_score_threshold,
+        auto_load_models=not lazy_loading_mode
     )
 
 
@@ -350,6 +353,7 @@ def main():
             chunk_overlap=st.session_state.current_chunk_overlap,
             retrieval_top_k=st.session_state.current_retrieval_k,
             retrieval_score_threshold=st.session_state.current_retrieval_score_threshold,
+            lazy_loading_mode=st.session_state.get("lazy_loading_mode", True)
         )
     except Exception as e:
         st.error(f"""
@@ -394,17 +398,25 @@ def main():
 
     # Sidebar for document management
     with st.sidebar:
-        st.header("⚡ Performance")
+        st.header("⚡ System Performance")
         
-        is_fast_mode = st.toggle("⚡ Fast Mode (Low RAM/CPU)", value=False, help="Disables slow queries and restricts memory window")
-        if is_fast_mode:
-            st.info("Features disabled:\n- Query Rewriting\n- Multi-Query Expansion\n- Extended Chat History (limited to last 1)")
+        # New Consolidated Logic: Performance vs Low RAM
+        perf_mode = st.radio(
+            "AI Loading Strategy",
+            ["🍃 Low RAM (Lazy)", "🚀 Performance (Pre-load)"],
+            index=0 if st.session_state.lazy_loading_mode else 1,
+            help="Low RAM loads models only when used. Performance loads all models on startup for zero-lag querying."
+        )
+        st.session_state.lazy_loading_mode = (perf_mode == "🍃 Low RAM (Lazy)")
         
-        # Override RAG Engine settings dynamically if fast mode is enabled
-        if is_fast_mode:
-            rag_engine.enable_query_rewrite = False
-            rag_engine.enable_multi_query = False
-            # We'll also tell the app to only pass smaller history
+        if st.session_state.lazy_loading_mode:
+            st.caption("Low RAM Mode: AI models will sleep until a query is fired.")
+        else:
+            st.caption("Performance Mode: All models kept warm in RAM for instant response.")
+
+        if st.button("🗑️ Purge All Models", help="Forcefully unload models from RAM. They will reload on next use."):
+            rag_engine.purge_models()
+            st.success("Models purged from RAM.")
             
         st.divider()
 
@@ -832,10 +844,8 @@ def main():
                 if st.session_state.current_section_filter != "All":
                     query_filters["section"] = st.session_state.current_section_filter
 
-                # Pass history (limit if fast mode)
+                # Pass history
                 history = st.session_state.messages[:-1] # Exclude current prompt
-                if is_fast_mode:
-                    history = history[-2:] # very limited
                 
                 answer, sources = rag_engine.query(
                     prompt,

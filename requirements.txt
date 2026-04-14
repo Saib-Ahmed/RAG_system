@@ -6,5 +6,8 @@ langchain-ollama
 ollama>=0.1.6
 pymupdf
 docling
+pypdf
 easyocr
+rapidocr-onnxruntime
+opencv-python
 sentence-transformers>=3.0.0

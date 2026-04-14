@@ -31,7 +31,7 @@ from config import (
     CHUNK_MIN_ALPHA_RATIO,
     ENABLE_LANGUAGE_DETECTION,
 )
-from ingestion.parser import DocumentParser, ParsingMode
+from ingestion.parser import DocumentParser, ParsingMode, PageRecord
 
 
 class DocumentProcessor:
@@ -397,22 +397,25 @@ class DocumentProcessor:
                 json_rows.append(row_dict)
         return json_rows
     
-    def load_document(self, file_path: str, mode: ParsingMode = ParsingMode.SMART) -> str:
+    def load_document(self, file_path: str, mode: ParsingMode = ParsingMode.SMART) -> Tuple[str, List[PageRecord]]:
         """
         Load a document based on its file extension.
-        Supports PDF, DOCX, PPTX via DocumentParser, and TXT via built-in.
+        Returns a tuple of (markdown_text, list_of_page_records).
         """
         path = Path(file_path)
         ext = path.suffix.lower()
+        pages = []
         
         if ext in {'.pdf', '.docx', '.pptx'}:
             result = self.parser.parse_file(path, mode=mode)
             if not result.success:
                 raise ValueError(f"Parsing failed for {file_path}: {result.error}")
             markdown = result.markdown
+            pages = result.pages
         elif ext == '.txt':
             with open(file_path, 'r', encoding='utf-8') as f:
                 markdown = f.read()
+            pages = [PageRecord(page_no=1, text=markdown, char_start=0, char_end=len(markdown), page_label="1")]
         else:
             raise ValueError(f"Unsupported file type: {ext}")
             
@@ -424,19 +427,18 @@ class DocumentProcessor:
         except Exception as e:
             print(f"Warning: Could not save latest_extraction.md: {e}")
             
-        return markdown
+        return markdown, pages
     
-    def load_from_uploaded_file(self, uploaded_file, **kwargs) -> str:
+    def load_from_uploaded_file(self, uploaded_file, **kwargs) -> Tuple[str, List[PageRecord]]:
         """
         Load document from a Streamlit uploaded file object.
-        For non-path based files, we save to a temporary file for DocumentParser.
         """
         file_ext = os.path.splitext(uploaded_file.name)[1].lower()
         
         if file_ext == '.txt':
-            return uploaded_file.read().decode('utf-8')
+            text = uploaded_file.read().decode('utf-8')
+            return text, [PageRecord(page_no=1, text=text, char_start=0, char_end=len(text), page_label="1")]
         
-        # For PDF, DOCX, PPTX, we need to save to a temp file for DocumentParser
         with tempfile.NamedTemporaryFile(delete=False, suffix=file_ext) as tmp_file:
             tmp_file.write(uploaded_file.getbuffer())
             tmp_path = tmp_file.name
@@ -444,26 +446,13 @@ class DocumentProcessor:
         try:
             return self.load_document(tmp_path, mode=kwargs.get("mode", ParsingMode.SMART))
         finally:
-            # Clean up temp file
             if os.path.exists(tmp_path):
                 os.unlink(tmp_path)
 
     
-    def chunk_text(self, text: str, source: str = "uploaded_document") -> List[Document]:
+    def chunk_text(self, text: str, source: str = "uploaded_document", pages: List[PageRecord] = None) -> List[Document]:
         """
         Split text into semantically meaningful chunks.
-        
-        This is where the "researcher's approach" comes in:
-        - We don't just arbitrarily split at character counts
-        - RecursiveCharacterTextSplitter tries paragraph boundaries first
-        - Overlap ensures context flows between chunks
-        
-        Args:
-            text: The full document text
-            source: Source identifier for metadata
-            
-        Returns:
-            List of Document objects with text and metadata
         """
         # Clean extracted markdown/OCR artifacts before splitting.
         cleaned_text = self._sanitize_text(text)
@@ -474,6 +463,24 @@ class DocumentProcessor:
             # Fallback block_type explicitly if missing
             data_type = block.get("data_type", block.get("block_type", "text"))
             block_content = block["content"]
+            
+            # Find associated page and Logical Page Label
+            # We use the character offset within the cleaned text to match back to PageRecords
+            page_no = 1
+            page_label = "1"
+            
+            if pages:
+                # Find where this block's content starts in the ORIGINAL markdown
+                # (Heuristic search because _sanitize_text might have shifted offsets slightly)
+                probe = block_content[:100].strip()
+                match_idx = text.find(probe)
+                if match_idx != -1:
+                    for p in pages:
+                        if p.char_start <= match_idx <= p.char_end:
+                            page_no = p.page_no
+                            page_label = p.page_label
+                            break
+
             section = block.get("section", "")
             section_path = block.get("section_path", "")
             heading_level = int(block.get("heading_level", 0) or 0)
@@ -490,6 +497,8 @@ class DocumentProcessor:
                 "source": source,
                 "type": data_type,
                 "data_type": data_type,
+                "page_no": page_no,
+                "page_label": page_label,
                 "section": section,
                 "section_path": section_path,
                 "heading_level": heading_level,
@@ -565,23 +574,14 @@ class DocumentProcessor:
     ) -> List[Document]:
         """
         Complete pipeline: load and chunk a document.
-        
-        Args:
-            file_path: Path to document file (optional)
-            uploaded_file: Streamlit uploaded file (optional)
-            source_name: Custom name for the source
-            mode: ParsingMode enum
-            
-        Returns:
-            List of chunked Document objects
         """
         if uploaded_file is not None:
-            text = self.load_from_uploaded_file(uploaded_file, mode=mode)
+            text, pages = self.load_from_uploaded_file(uploaded_file, mode=mode)
             source = source_name or uploaded_file.name
         elif file_path is not None:
-            text = self.load_document(file_path, mode=mode)
+            text, pages = self.load_document(file_path, mode=mode)
             source = source_name or os.path.basename(file_path)
         else:
             raise ValueError("Either file_path or uploaded_file must be provided")
         
-        return self.chunk_text(text, source)
+        return self.chunk_text(text, source, pages=pages)
